@@ -1,0 +1,110 @@
+# runner-select: pick a self-hosted runner label when the caller's runners are healthy,
+# otherwise fall back to a GitHub-hosted label. Never fails, never needs secrets.
+#
+# Health comes from the caller's repo variable RUNNER_SELECT_STATE, written by the
+# runner host: {"v":1,"ts":<unix>,"label":"<runner label>","ok":true|false}
+#
+# Usage (caller):
+#   jobs:
+#     runner:
+#       uses: actuallymentor/runner-select/.github/workflows/select.yml@v1
+#       permissions: {}
+#     build:
+#       needs: runner
+#       runs-on: ${{ fromJSON(needs.runner.outputs.runs-on || '"ubuntu-latest"') }}
+
+name: runner-select
+
+on:
+  workflow_call:
+    inputs:
+      fallback:
+        description: GitHub-hosted label used when self-hosted is not eligible
+        type: string
+        default: ubuntu-latest
+    outputs:
+      runs-on:
+        description: JSON string for runs-on, use with fromJSON()
+        value: ${{ jobs.pick.outputs.runs-on }}
+      reason:
+        description: Human-readable reason for the pick
+        value: ${{ jobs.pick.outputs.reason }}
+
+permissions: {}
+
+jobs:
+  pick:
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.pick.outputs.runs-on }}
+      reason: ${{ steps.pick.outputs.reason }}
+
+    steps:
+      - id: pick
+        name: Pick runner
+        continue-on-error: true   # a bug here must never fail the caller; the fallback is already written
+
+        # Everything arrives via env: nothing from the event is interpolated into the script
+        env:
+          STATE: ${{ vars.RUNNER_SELECT_STATE }}
+          FALLBACK: ${{ inputs.fallback }}
+          EVENT: ${{ github.event_name }}
+          FORK: ${{ github.event.pull_request.head.repo.fork }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+
+        shell: bash
+        run: |
+          label_re='^[A-Za-z0-9._-]{1,64}$'
+          reserved_re='^(self-hosted|linux|windows|macos|x64|arm64|arm|ubuntu-.*|windows-.*|macos-.*)$'
+
+          # Emit one pick; GITHUB_OUTPUT is last-write-wins, so later picks override earlier ones
+          emit() {
+            jq -cn --arg l "$1" '$l' | sed 's/^/runs-on=/' >> "$GITHUB_OUTPUT"
+            echo "reason=$2" >> "$GITHUB_OUTPUT"
+          }
+
+          # Final pick: emit, summarise, stop. Always exit 0
+          finish() {
+            emit "$1" "$2"
+            echo "### runner-select: \`$1\`"$'\n\n'"$2" >> "$GITHUB_STEP_SUMMARY"
+            echo "runner-select => $1 ($2)"
+            exit 0
+          }
+
+          # 1. Fallback first, so any later crash still leaves a valid output
+          hosted="ubuntu-latest"
+          [[ "$FALLBACK" =~ $label_re ]] && hosted="$FALLBACK"
+          emit "$hosted" "fallback"
+
+          # 2. Untrusted triggers never select self-hosted (defence in depth, not the boundary)
+          if [[ "$FORK" == "true" ]]; then
+            finish "$hosted" "fallback: fork pull request"
+          fi
+          if [[ "$VISIBILITY" == "public" && "$EVENT" =~ ^(pull_request_target|issue_comment|workflow_run)$ ]]; then
+            finish "$hosted" "fallback: untrusted trigger $EVENT"
+          fi
+
+          # 3. State must exist, parse, and be healthy
+          [[ -z "$STATE" ]] && finish "$hosted" "fallback: no RUNNER_SELECT_STATE variable"
+
+          if ! parsed=$(jq -er 'select(.v == 1) | [.ts, .label, .ok] | @tsv' <<<"$STATE" 2>/dev/null); then
+            finish "$hosted" "fallback: state malformed"
+          fi
+          IFS=$'\t' read -r ts label ok <<<"$parsed"
+
+          [[ "$ok" == "true" ]] || finish "$hosted" "fallback: runners unhealthy (ok=$ok)"
+
+          # 4. Fresh: not older than 5 min, not from the future
+          [[ "$ts" =~ ^[0-9]+$ ]] || finish "$hosted" "fallback: state timestamp invalid"
+          age=$(( $(date +%s) - ts ))
+          (( age > -60 )) || finish "$hosted" "fallback: state from the future (${age}s)"
+          (( age < 300 )) || finish "$hosted" "fallback: state stale ($(( age / 60 )) min old)"
+
+          # 5. Label must be a plain, non-reserved runner label
+          [[ "$label" =~ $label_re ]] || finish "$hosted" "fallback: label invalid"
+          [[ "$label" =~ $reserved_re ]] && finish "$hosted" "fallback: label reserved"
+
+          # 6. Eligible
+          finish "$label" "self-hosted: state ${age}s old"

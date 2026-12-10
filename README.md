@@ -1,0 +1,68 @@
+# runner-select
+
+Reusable workflow: self-hosted runner when it's healthy, GitHub-hosted otherwise. Never fails the caller, needs no secrets, holds no secrets.
+
+## Use
+
+```yaml
+jobs:
+  runner:
+    uses: actuallymentor/runner-select/.github/workflows/select.yml@v1
+    permissions: {}          # the selector needs no token
+
+  build:
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.runs-on || '"ubuntu-latest"') }}
+    steps:
+      - run: echo "picked ${{ needs.runner.outputs.reason }}"
+```
+
+- One `runner` job per workflow; every job `needs` it.
+- Jobs that **require** self-hosted (GPU, big RAM, private network) skip the selector and pin `runs-on: <label>`.
+- Re-runs: "Re-run failed jobs" reuses the old pick. After an outage use "Re-run all jobs".
+
+| Input | Default | |
+| --- | --- | --- |
+| `fallback` | `ubuntu-latest` | Hosted label when self-hosted is not eligible |
+
+| Output | |
+| --- | --- |
+| `runs-on` | JSON string, use with `fromJSON()` |
+| `reason` | e.g. `self-hosted: state 12s old`, `fallback: state stale (7 min old)` |
+
+## How it decides
+
+The runner host writes the repo variable `RUNNER_SELECT_STATE`:
+
+```json
+{"v":1,"ts":1765290000,"label":"org-trusted","ok":true}
+```
+
+Self-hosted only if **all** hold, else `fallback`:
+
+| Check | Fallback reason |
+| --- | --- |
+| Not a fork PR; not `pull_request_target` / `issue_comment` / `workflow_run` on a public repo | `fork pull request`, `untrusted trigger` |
+| Variable present, valid JSON, `v == 1` | `no RUNNER_SELECT_STATE variable`, `state malformed` |
+| `ok == true` | `runners unhealthy` |
+| `-60s < age < 300s` | `state stale`, `state from the future` |
+| Label `^[A-Za-z0-9._-]{1,64}$`, not a hosted/generic label | `label invalid`, `label reserved` |
+
+The selector step can crash and the job still passes with the fallback, because the fallback is written first. If the selector **job** is lost (outage, timeout), dependent jobs are skipped, visibly.
+
+## Limits
+
+- **Routing, not access control.** Anyone who can edit a workflow can set `runs-on` directly. Isolation comes from runner groups and repo-level runner sets.
+- **Picked, then queued.** If the runners die between pick and pickup, the job waits on the self-hosted label. GitHub cancels it after ≥ 24 h. There's no automatic re-route, because every safe-looking one risks running a job twice.
+- Costs one hosted job (≈ 1 min, `ubuntu-slim`) per run on private repos.
+
+## Onboarding a repo
+
+1. On the runner host: `runner-status add <owner>/<repo> <label>`.
+2. Add the repo to the `actuallymentor-runner-status` GitHub App installation for that owner.
+3. Paste the snippet above into the workflow.
+4. New owner (org) only: allow `actuallymentor/runner-select/*` in the org's Actions policy, and keep the hosted budget above $0.
+
+## Versioning
+
+`@v1` is protected by a tag ruleset: only the repo owner can move or delete it. Fixes move `v1`; breaking changes get `v2`.
