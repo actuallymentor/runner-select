@@ -84,8 +84,9 @@ jobs:
           if [[ "$EVENT" == pull_request* && "$HEAD_REPO" != "$REPO" ]]; then
             finish "$hosted" "fallback: pull request from outside this repo"
           fi
-          # Public repos: events anyone can trigger fall back
-          if [[ "$VISIBILITY" == "public" && "$EVENT" =~ ^(pull_request_target|pull_request_review.*|issue_comment|issues|discussion.*|workflow_run)$ ]]; then
+          # Public repos: only events that need write access (or a same-repo PR, checked above)
+          # may select self-hosted. Anything anyone can trigger (stars, forks, issues, comments) falls back
+          if [[ "$VISIBILITY" == "public" && ! "$EVENT" =~ ^(push|pull_request|schedule|workflow_dispatch|merge_group|release|repository_dispatch|create|delete)$ ]]; then
             finish "$hosted" "fallback: untrusted trigger $EVENT"
           fi
 

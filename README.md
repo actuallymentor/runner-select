@@ -43,7 +43,7 @@ Self-hosted only if **all** hold, else `fallback`:
 
 | Check | Fallback reason |
 | --- | --- |
-| PR head is this repo (no forks); on public repos not `pull_request_target`, `pull_request_review*`, `issue_comment`, `issues`, `discussion*`, `workflow_run` | `pull request from outside this repo`, `untrusted trigger` |
+| PR head is this repo (no forks); on public repos only `push`, `pull_request`, `schedule`, `workflow_dispatch`, `merge_group`, `release`, `repository_dispatch`, `create`, `delete` | `pull request from outside this repo`, `untrusted trigger` |
 | Variable present, valid JSON, `v == 1` | `no RUNNER_SELECT_STATE variable`, `state malformed` |
 | `ok == true` | `runners unhealthy` |
 | `-60s < age < 300s` | `state stale`, `state from the future` |
