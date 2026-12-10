@@ -1,6 +1,6 @@
 # runner-select
 
-Reusable workflow: self-hosted runner when it's healthy, GitHub-hosted otherwise. Never fails the caller, needs no secrets, holds no secrets.
+Reusable workflow: self-hosted runner when it's healthy, GitHub-hosted otherwise. Any doubt means hosted. Needs no secrets, holds no secrets.
 
 ## Use
 
@@ -18,6 +18,7 @@ jobs:
 ```
 
 - One `runner` job per workflow; every job `needs` it.
+- Keep the `|| '"ubuntu-latest"'` guard: jobs gated with `always()` / `!cancelled()` still run when the selector job was lost, and get the hosted label instead of an empty one.
 - Jobs that **require** self-hosted (GPU, big RAM, private network) skip the selector and pin `runs-on: <label>`.
 - Re-runs: "Re-run failed jobs" reuses the old pick. After an outage use "Re-run all jobs".
 
@@ -42,7 +43,7 @@ Self-hosted only if **all** hold, else `fallback`:
 
 | Check | Fallback reason |
 | --- | --- |
-| Not a fork PR; not `pull_request_target` / `issue_comment` / `workflow_run` on a public repo | `fork pull request`, `untrusted trigger` |
+| PR head is this repo (no forks); on public repos not `pull_request_target`, `pull_request_review*`, `issue_comment`, `issues`, `discussion*`, `workflow_run` | `pull request from outside this repo`, `untrusted trigger` |
 | Variable present, valid JSON, `v == 1` | `no RUNNER_SELECT_STATE variable`, `state malformed` |
 | `ok == true` | `runners unhealthy` |
 | `-60s < age < 300s` | `state stale`, `state from the future` |

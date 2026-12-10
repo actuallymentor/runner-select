@@ -51,7 +51,8 @@ jobs:
           STATE: ${{ vars.RUNNER_SELECT_STATE }}
           FALLBACK: ${{ inputs.fallback }}
           EVENT: ${{ github.event_name }}
-          FORK: ${{ github.event.pull_request.head.repo.fork }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
           VISIBILITY: ${{ github.event.repository.visibility }}
 
         shell: bash
@@ -79,10 +80,12 @@ jobs:
           emit "$hosted" "fallback"
 
           # 2. Untrusted triggers never select self-hosted (defence in depth, not the boundary)
-          if [[ "$FORK" == "true" ]]; then
-            finish "$hosted" "fallback: fork pull request"
+          # PR events: the head must live in this repo (forks, and deleted forks with no head repo, fall back)
+          if [[ "$EVENT" == pull_request* && "$HEAD_REPO" != "$REPO" ]]; then
+            finish "$hosted" "fallback: pull request from outside this repo"
           fi
-          if [[ "$VISIBILITY" == "public" && "$EVENT" =~ ^(pull_request_target|issue_comment|workflow_run)$ ]]; then
+          # Public repos: events anyone can trigger fall back
+          if [[ "$VISIBILITY" == "public" && "$EVENT" =~ ^(pull_request_target|pull_request_review.*|issue_comment|issues|discussion.*|workflow_run)$ ]]; then
             finish "$hosted" "fallback: untrusted trigger $EVENT"
           fi
 
@@ -104,7 +107,7 @@ jobs:
 
           # 5. Label must be a plain, non-reserved runner label
           [[ "$label" =~ $label_re ]] || finish "$hosted" "fallback: label invalid"
-          [[ "$label" =~ $reserved_re ]] && finish "$hosted" "fallback: label reserved"
+          [[ "${label,,}" =~ $reserved_re ]] && finish "$hosted" "fallback: label reserved"
 
           # 6. Eligible
           finish "$label" "self-hosted: state ${age}s old"
