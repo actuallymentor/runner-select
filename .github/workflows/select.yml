@@ -86,7 +86,8 @@ jobs:
           fi
           # Public repos: only events that need write access (or a same-repo PR, checked above)
           # may select self-hosted. Anything anyone can trigger (stars, forks, issues, comments) falls back
-          if [[ "$VISIBILITY" == "public" && ! "$EVENT" =~ ^(push|pull_request|schedule|workflow_dispatch|merge_group|release|repository_dispatch|create|delete)$ ]]; then
+          # Fail closed: unknown visibility counts as public
+          if [[ "$VISIBILITY" != "private" && "$VISIBILITY" != "internal" && ! "$EVENT" =~ ^(push|pull_request|schedule|workflow_dispatch|merge_group|release|repository_dispatch|create|delete)$ ]]; then
             finish "$hosted" "fallback: untrusted trigger $EVENT"
           fi
 
