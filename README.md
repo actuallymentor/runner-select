@@ -21,7 +21,7 @@ jobs:
 - Keep the `|| '"ubuntu-latest"'` guard: jobs gated with `always()` / `!cancelled()` still run when the selector job was lost, and get the hosted label instead of an empty one.
 - Jobs that **require** self-hosted (GPU, big RAM, private network) pin the label but still go hosted for untrusted runs:
   `runs-on: ${{ needs.runner.outputs.untrusted == 'true' && 'ubuntu-latest' || 'my-label' }}`
-- Re-runs: "Re-run failed jobs" reuses the old pick. After an outage use "Re-run all jobs".
+- Re-runs: "Re-run failed jobs" reuses the old pick (and `untrusted`, even for a different re-runner; the runner guard still decides). After an outage use "Re-run all jobs".
 
 | Input | Default | |
 | --- | --- | --- |
@@ -48,15 +48,17 @@ Self-hosted only if **all** hold, else `fallback`:
 
 | Check | Fallback reason |
 | --- | --- |
-| Actor, triggering actor and PR author are not `dependabot[bot]` | `dependabot runs hosted` |
+| Actor, triggering actor and PR author are not `dependabot[bot]`/`renovate[bot]`, branch not `dependabot/*`/`renovate/*` | `dependency-update bots run hosted` |
 | PR head is this repo (no forks); on public repos only `push`, `pull_request`, `schedule`, `workflow_dispatch`, `merge_group`, `release`, `repository_dispatch`, `create`, `delete` | `pull request from outside this repo`, `untrusted trigger` |
 | Variable present, valid JSON, `v == 1` | `no RUNNER_SELECT_STATE variable`, `state malformed` |
 | `ok == true` | `runners unhealthy` |
-| `allow` absent, or actor, triggering actor and PR author all on it | `<login> is not on this repo's self-hosted allowlist`, `allowlist malformed` |
+| `allow` absent, or actor, triggering actor and PR author all on it (checked before health, so `untrusted` holds when runners are down) | `<login> is not on this repo's self-hosted allowlist`, `allowlist malformed` |
 | `-60s < age < 300s` | `state stale`, `state from the future` |
 | Label `^[A-Za-z0-9._-]{1,64}$`, not a hosted/generic label | `label invalid`, `label reserved` |
 
 The selector step can crash and the job still passes with the fallback, because the fallback is written first. If the selector **job** is lost (outage, timeout), dependent jobs are skipped, visibly.
+
+Tests: `test/select.test.sh` (bash, jq, python3 + PyYAML).
 
 ## Limits
 
