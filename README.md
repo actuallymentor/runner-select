@@ -19,7 +19,8 @@ jobs:
 
 - One `runner` job per workflow; every job `needs` it.
 - Keep the `|| '"ubuntu-latest"'` guard: jobs gated with `always()` / `!cancelled()` still run when the selector job was lost, and get the hosted label instead of an empty one.
-- Jobs that **require** self-hosted (GPU, big RAM, private network) skip the selector and pin `runs-on: <label>`.
+- Jobs that **require** self-hosted (GPU, big RAM, private network) pin the label but still go hosted for untrusted runs:
+  `runs-on: ${{ needs.runner.outputs.untrusted == 'true' && 'ubuntu-latest' || 'my-label' }}`
 - Re-runs: "Re-run failed jobs" reuses the old pick. After an outage use "Re-run all jobs".
 
 | Input | Default | |
@@ -30,6 +31,7 @@ jobs:
 | --- | --- |
 | `runs-on` | JSON string, use with `fromJSON()` |
 | `reason` | e.g. `self-hosted: state 12s old`, `fallback: state stale (7 min old)` |
+| `untrusted` | `true` when the run may not use self-hosted at all (fork, bot, trigger, allowlist), not just unhealthy runners |
 
 ## How it decides
 
@@ -37,7 +39,10 @@ The runner host writes the repo variable `RUNNER_SELECT_STATE`:
 
 ```json
 {"v":1,"ts":1765290000,"label":"org-trusted","ok":true}
+{"v":1,"ts":1765290000,"label":"org-public","ok":true,"allow":["actuallymentor"]}
 ```
+
+`allow` is optional. When present, only those logins (case-insensitive) may select self-hosted.
 
 Self-hosted only if **all** hold, else `fallback`:
 
@@ -47,6 +52,7 @@ Self-hosted only if **all** hold, else `fallback`:
 | PR head is this repo (no forks); on public repos only `push`, `pull_request`, `schedule`, `workflow_dispatch`, `merge_group`, `release`, `repository_dispatch`, `create`, `delete` | `pull request from outside this repo`, `untrusted trigger` |
 | Variable present, valid JSON, `v == 1` | `no RUNNER_SELECT_STATE variable`, `state malformed` |
 | `ok == true` | `runners unhealthy` |
+| `allow` absent, or actor, triggering actor and PR author all on it | `<login> is not on this repo's self-hosted allowlist`, `allowlist malformed` |
 | `-60s < age < 300s` | `state stale`, `state from the future` |
 | Label `^[A-Za-z0-9._-]{1,64}$`, not a hosted/generic label | `label invalid`, `label reserved` |
 

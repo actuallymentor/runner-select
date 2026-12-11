@@ -2,7 +2,8 @@
 # otherwise fall back to a GitHub-hosted label. Never fails, never needs secrets.
 #
 # Health comes from the caller's repo variable RUNNER_SELECT_STATE, written by the
-# runner host: {"v":1,"ts":<unix>,"label":"<runner label>","ok":true|false}
+# runner host: {"v":1,"ts":<unix>,"label":"<runner label>","ok":true|false[,"allow":["login",...]]}
+# allow (optional): only these logins may select self-hosted; everyone else falls back
 #
 # Usage (caller):
 #   jobs:
@@ -29,6 +30,9 @@ on:
       reason:
         description: Human-readable reason for the pick
         value: ${{ jobs.pick.outputs.reason }}
+      untrusted:
+        description: "'true' when this run may not use self-hosted at all (fork, bot, untrusted trigger, not on the allowlist), not just unhealthy runners"
+        value: ${{ jobs.pick.outputs.untrusted }}
 
 permissions: {}
 
@@ -40,6 +44,7 @@ jobs:
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
       reason: ${{ steps.pick.outputs.reason }}
+      untrusted: ${{ steps.pick.outputs.untrusted }}
 
     steps:
       - id: pick
@@ -77,6 +82,12 @@ jobs:
             exit 0
           }
 
+          # Trust refusal: like finish, but also tells callers that pin a self-hosted label to go hosted
+          deny() {
+            echo "untrusted=true" >> "$GITHUB_OUTPUT"
+            finish "$hosted" "$1"
+          }
+
           # 1. Fallback first, so any later crash still leaves a valid output
           hosted="ubuntu-latest"
           [[ "$FALLBACK" =~ $label_re ]] && hosted="$FALLBACK"
@@ -85,18 +96,18 @@ jobs:
           # 2. Untrusted triggers never select self-hosted (defence in depth, not the boundary)
           # PR events: the head must live in this repo (forks, and deleted forks with no head repo, fall back)
           if [[ "$EVENT" == pull_request* && "$HEAD_REPO" != "$REPO" ]]; then
-            finish "$hosted" "fallback: pull request from outside this repo"
+            deny "fallback: pull request from outside this repo"
           fi
           # Dependency-update bots run hosted: their PRs carry new, unreviewed dependency code
           # (by PR author too: a maintainer re-running or pushing to a Dependabot PR still runs its code)
           if [[ "$ACTOR" == "dependabot[bot]" || "$TRIGGERING_ACTOR" == "dependabot[bot]" || "$PR_AUTHOR" == "dependabot[bot]" ]]; then
-            finish "$hosted" "fallback: dependabot runs hosted"
+            deny "fallback: dependabot runs hosted"
           fi
           # Public repos: only events that need write access (or a same-repo PR, checked above)
           # may select self-hosted. Anything anyone can trigger (stars, forks, issues, comments) falls back
           # Fail closed: unknown visibility counts as public
           if [[ "$VISIBILITY" != "private" && "$VISIBILITY" != "internal" && ! "$EVENT" =~ ^(push|pull_request|schedule|workflow_dispatch|merge_group|release|repository_dispatch|create|delete)$ ]]; then
-            finish "$hosted" "fallback: untrusted trigger $EVENT"
+            deny "fallback: untrusted trigger $EVENT"
           fi
 
           # 3. State must exist, parse, and be healthy
@@ -108,6 +119,16 @@ jobs:
           IFS=$'\t' read -r ts label ok <<<"$parsed"
 
           [[ "$ok" == "true" ]] || finish "$hosted" "fallback: runners unhealthy (ok=$ok)"
+
+          # Allowlist: when the host publishes one, actor, triggering actor and PR author must all be on it
+          allow=$(jq -r 'if has("allow") then (.allow | if type == "array" and all(type == "string") then "list " + (map(ascii_downcase) | join(" ")) else "bad" end) else "none" end' <<<"$STATE" 2>/dev/null) || allow=bad
+          [[ "$allow" == bad ]] && finish "$hosted" "fallback: allowlist malformed"
+          if [[ "$allow" == list* ]]; then
+            for who in "$ACTOR" "$TRIGGERING_ACTOR" "$PR_AUTHOR"; do
+              [[ -z "$who" ]] && continue
+              [[ " ${allow#list} " == *" ${who,,} "* ]] || deny "fallback: $who is not on this repo's self-hosted allowlist"
+            done
+          fi
 
           # 4. Fresh: not older than 5 min, not from the future
           [[ "$ts" =~ ^[0-9]+$ ]] || finish "$hosted" "fallback: state timestamp invalid"
