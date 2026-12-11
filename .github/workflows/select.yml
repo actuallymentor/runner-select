@@ -116,7 +116,7 @@ jobs:
 
           # Allowlist (trust, so before health: pinned jobs need `untrusted` even when runners are down).
           # When the host publishes one, actor, triggering actor and PR author must all be on it
-          if [[ -n "$STATE" ]] && allow=$(jq -r 'if type != "object" or (has("allow") | not) then "none" elif (.allow | type == "array" and all(type == "string")) then "list " + (.allow | map(ascii_downcase) | join(" ")) else "bad" end' <<<"$STATE" 2>/dev/null); then
+          if [[ -n "$STATE" ]] && allow=$(jq -r 'if type != "object" or (has("allow") | not) then "none" elif (.allow | type == "array" and all(type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]*(\\[bot\\])?$"))) then "list " + (.allow | map(ascii_downcase) | join(" ")) else "bad" end' <<<"$STATE" 2>/dev/null); then
             [[ "$allow" == bad ]] && deny "fallback: allowlist malformed"
             if [[ "$allow" == list* ]]; then
               [[ -n "$ACTOR" && -n "$TRIGGERING_ACTOR" ]] || deny "fallback: actor unknown, allowlist can't be checked"
@@ -127,10 +127,17 @@ jobs:
             fi
           fi
 
-          # 3. State must exist, parse, and be healthy
-          [[ -z "$STATE" ]] && finish "$hosted" "fallback: no RUNNER_SELECT_STATE variable"
+          # 3. State must exist, parse, and be healthy. Missing/broken state on a public repo:
+          # the allowlist is unknown, so callers that pin a label must not use it either
+          public=0
+          [[ "$VISIBILITY" != "private" && "$VISIBILITY" != "internal" ]] && public=1
+          if [[ -z "$STATE" ]]; then
+            (( public )) && deny "fallback: no RUNNER_SELECT_STATE variable"
+            finish "$hosted" "fallback: no RUNNER_SELECT_STATE variable"
+          fi
 
           if ! parsed=$(jq -er 'select(.v == 1) | [.ts, .label, .ok] | @tsv' <<<"$STATE" 2>/dev/null); then
+            (( public )) && deny "fallback: state malformed"
             finish "$hosted" "fallback: state malformed"
           fi
           IFS=$'\t' read -r ts label ok <<<"$parsed"
