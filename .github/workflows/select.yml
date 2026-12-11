@@ -54,6 +54,8 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
           VISIBILITY: ${{ github.event.repository.visibility }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
 
         shell: bash
         run: |
@@ -83,6 +85,10 @@ jobs:
           # PR events: the head must live in this repo (forks, and deleted forks with no head repo, fall back)
           if [[ "$EVENT" == pull_request* && "$HEAD_REPO" != "$REPO" ]]; then
             finish "$hosted" "fallback: pull request from outside this repo"
+          fi
+          # Dependency-update bots run hosted: their PRs carry new, unreviewed dependency code
+          if [[ "$ACTOR" == "dependabot[bot]" || "$TRIGGERING_ACTOR" == "dependabot[bot]" ]]; then
+            finish "$hosted" "fallback: dependabot runs hosted"
           fi
           # Public repos: only events that need write access (or a same-repo PR, checked above)
           # may select self-hosted. Anything anyone can trigger (stars, forks, issues, comments) falls back
